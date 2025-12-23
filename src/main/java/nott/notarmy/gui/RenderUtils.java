@@ -5,6 +5,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.GameRenderer;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
@@ -18,6 +19,7 @@ import static org.lwjgl.opengl.GL20.*;
 public class RenderUtils {
 
     private static int roundedProgramId = -1;
+    private static boolean shaderReady = false;
     private static long startTime = System.currentTimeMillis();
 
     // =========================================================
@@ -82,11 +84,19 @@ public class RenderUtils {
 
     // Инициализация шейдеров
     public static void init() {
-        if (roundedProgramId != -1) return;
+        if (roundedProgramId != -1 || shaderReady) return;
 
         try {
             int vShader = createShader(VERTEX_SHADER, GL_VERTEX_SHADER);
             int fShader = createShader(ROUNDED_FRAGMENT_SHADER, GL_FRAGMENT_SHADER);
+
+            if (vShader == -1 || fShader == -1) {
+                System.err.println("[RenderUtils] GLSL shader compile failed. Using fallback renderer.");
+                shaderReady = false;
+                if (vShader != -1) glDeleteShader(vShader);
+                if (fShader != -1) glDeleteShader(fShader);
+                return;
+            }
 
             roundedProgramId = glCreateProgram();
             glAttachShader(roundedProgramId, vShader);
@@ -95,16 +105,25 @@ public class RenderUtils {
 
             int status = glGetProgrami(roundedProgramId, GL_LINK_STATUS);
             if (status == 0) {
-                System.err.println("Shader Link Error: " + glGetProgramInfoLog(roundedProgramId, 1024));
+                System.err.println("[RenderUtils] Shader Link Error: " + glGetProgramInfoLog(roundedProgramId, 1024));
+                glDeleteProgram(roundedProgramId);
+                roundedProgramId = -1;
+                shaderReady = false;
                 return;
             }
 
             // Шейдеры скомпилированы, удаляем исходники из памяти GPU
             glDeleteShader(vShader);
             glDeleteShader(fShader);
+            shaderReady = true;
 
         } catch (Exception e) {
             e.printStackTrace();
+            shaderReady = false;
+            if (roundedProgramId != -1) {
+                glDeleteProgram(roundedProgramId);
+                roundedProgramId = -1;
+            }
         }
     }
 
@@ -138,35 +157,72 @@ public class RenderUtils {
      * Рисует градиентный закругленный прямоугольник (4 цвета).
      */
     public static void drawRoundedGradientRect(GuiGraphics context, double x, double y, double w, double h, double r, float softness, int c1, int c2, int c3, int c4) {
-        // Инициализируем шейдеры при первом вызове, если еще не готовы
-        if (roundedProgramId == -1) init();
-
+        // Wrapper that manages standard alpha blending
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-
-        // Активируем программу шейдера
-        glUseProgram(roundedProgramId);
-
-        // Передаем параметры (Uniforms) в видеокарту
-        setupUniforms(w, h, r, softness, c1, c2, c3, c4);
-
-        // Рисуем простой квадрат с текстурными координатами (0,0 -> 1,1).
-        // Шейдер использует эти координаты, чтобы понять, где закруглять.
-        Tesselator tesselator = Tesselator.getInstance();
-        BufferBuilder buffer = tesselator.getBuilder();
-        Matrix4f matrix = context.pose().last().pose();
-
-        buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        buffer.vertex(matrix, (float)x, (float)(y + h), 0).uv(0, 1).endVertex();
-        buffer.vertex(matrix, (float)(x + w), (float)(y + h), 0).uv(1, 1).endVertex();
-        buffer.vertex(matrix, (float)(x + w), (float)y, 0).uv(1, 0).endVertex();
-        buffer.vertex(matrix, (float)x, (float)y, 0).uv(0, 0).endVertex();
-
-        tesselator.end();
-
-        // Выключаем шейдер, чтобы не сломать рендер Майнкрафта
-        glUseProgram(0);
+        drawRoundedGradientRectRaw(context, x, y, w, h, r, softness, c1, c2, c3, c4);
         RenderSystem.disableBlend();
+    }
+
+    // Raw draw: no blend state changes. Use when you want to control blending yourself.
+    private static void drawRoundedGradientRectRaw(GuiGraphics context, double x, double y, double w, double h, double r, float softness, int c1, int c2, int c3, int c4) {
+        // Инициализируем шейдеры при первом вызове, если еще не готовы
+        if (!shaderReady && roundedProgramId == -1) init();
+
+        if (nott.notarmy.gui.GuiShaders.ROUNDED_RECT != null) {
+            RenderSystem.setShader(() -> nott.notarmy.gui.GuiShaders.ROUNDED_RECT);
+            var shader = nott.notarmy.gui.GuiShaders.ROUNDED_RECT;
+            // Upload uniforms
+            shader.safeGetUniform("u_Size").set((float) w, (float) h);
+            shader.safeGetUniform("u_Radius").set((float) r);
+            float a1 = ((c1 >> 24) & 0xFF) / 255.0f; float r1 = ((c1 >> 16) & 0xFF) / 255.0f; float g1 = ((c1 >> 8) & 0xFF) / 255.0f; float b1 = (c1 & 0xFF) / 255.0f;
+            float a2 = ((c2 >> 24) & 0xFF) / 255.0f; float r2 = ((c2 >> 16) & 0xFF) / 255.0f; float g2 = ((c2 >> 8) & 0xFF) / 255.0f; float b2 = (c2 & 0xFF) / 255.0f;
+            float a3 = ((c3 >> 24) & 0xFF) / 255.0f; float r3 = ((c3 >> 16) & 0xFF) / 255.0f; float g3 = ((c3 >> 8) & 0xFF) / 255.0f; float b3 = (c3 & 0xFF) / 255.0f;
+            float a4 = ((c4 >> 24) & 0xFF) / 255.0f; float r4 = ((c4 >> 16) & 0xFF) / 255.0f; float g4 = ((c4 >> 8) & 0xFF) / 255.0f; float b4 = (c4 & 0xFF) / 255.0f;
+            shader.safeGetUniform("u_Color1").set(r1, g1, b1, a1);
+            shader.safeGetUniform("u_Color2").set(r2, g2, b2, a2);
+            shader.safeGetUniform("u_Color3").set(r3, g3, b3, a3);
+            shader.safeGetUniform("u_Color4").set(r4, g4, b4, a4);
+            shader.safeGetUniform("u_Softness").set(softness);
+
+            Tesselator tesselator = Tesselator.getInstance();
+            BufferBuilder buffer = tesselator.getBuilder();
+            Matrix4f matrix = context.pose().last().pose();
+
+            buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+            buffer.vertex(matrix, (float)x, (float)(y + h), 0).uv(0, 1).endVertex();
+            buffer.vertex(matrix, (float)(x + w), (float)(y + h), 0).uv(1, 1).endVertex();
+            buffer.vertex(matrix, (float)(x + w), (float)y, 0).uv(1, 0).endVertex();
+            buffer.vertex(matrix, (float)x, (float)y, 0).uv(0, 0).endVertex();
+
+            tesselator.end();
+        } else {
+            // Fallback: рисуем простой 4‑угловой градиент без текстур и шейдеров GPU.
+            // Это предотвращает артефакты с атласом текстур, если GLSL не поддерживается.
+            Tesselator tesselator = Tesselator.getInstance();
+            BufferBuilder buffer = tesselator.getBuilder();
+            Matrix4f matrix = context.pose().last().pose();
+
+            RenderSystem.setShader(GameRenderer::getPositionColorShader);
+
+            // Разбираем цвета ARGB -> RGBA [0..255]
+            int a1 = (c1 >> 24) & 0xFF, r1 = (c1 >> 16) & 0xFF, g1 = (c1 >> 8) & 0xFF, b1 = (c1) & 0xFF;
+            int a2 = (c2 >> 24) & 0xFF, r2 = (c2 >> 16) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = (c2) & 0xFF;
+            int a3 = (c3 >> 24) & 0xFF, r3 = (c3 >> 16) & 0xFF, g3 = (c3 >> 8) & 0xFF, b3 = (c3) & 0xFF;
+            int a4 = (c4 >> 24) & 0xFF, r4 = (c4 >> 16) & 0xFF, g4 = (c4 >> 8) & 0xFF, b4 = (c4) & 0xFF;
+
+            buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+            // bottom-left (x, y+h) -> color4
+            buffer.vertex(matrix, (float)x, (float)(y + h), 0.0f).color(r4, g4, b4, a4).endVertex();
+            // bottom-right -> color3
+            buffer.vertex(matrix, (float)(x + w), (float)(y + h), 0.0f).color(r3, g3, b3, a3).endVertex();
+            // top-right -> color2
+            buffer.vertex(matrix, (float)(x + w), (float)y, 0.0f).color(r2, g2, b2, a2).endVertex();
+            // top-left -> color1
+            buffer.vertex(matrix, (float)x, (float)y, 0.0f).color(r1, g1, b1, a1).endVertex();
+
+            tesselator.end();
+        }
     }
 
     // =========================================================
@@ -232,6 +288,95 @@ public class RenderUtils {
     public static void drawCircle(GuiGraphics context, double x, double y, double r, int color) {
         // x, y - это центр. Нам нужно левый верхний угол для прямоугольника
         drawRoundedRect(context, x - r, y - r, r * 2, r * 2, r, color);
+    }
+
+    // RAW‑вариант круга без управления blend‑состоянием
+    private static void drawCircleRaw(GuiGraphics context, double x, double y, double r, int color) {
+        drawRoundedGradientRectRaw(context, x - r, y - r, r * 2, r * 2, r, 1.0f, color, color, color, color);
+    }
+
+    // Геометрический круг (диск) без изменения blend-состояния — идеально круглые края
+    private static void drawDiscRaw(GuiGraphics context, double cx, double cy, double radius, int color, int segments) {
+        if (radius <= 0) return;
+        // Адаптивное количество сегментов: больше радиус — больше сегментов
+        if (segments <= 0) {
+            segments = (int) Math.ceil(Math.PI * radius / 1.5);
+            if (segments < 12) segments = 12;
+            if (segments > 64) segments = 64;
+        }
+
+        int a = (color >> 24) & 0xFF;
+        int r = (color >> 16) & 0xFF;
+        int g = (color >> 8) & 0xFF;
+        int b = color & 0xFF;
+
+        Tesselator tesselator = Tesselator.getInstance();
+        BufferBuilder buffer = tesselator.getBuilder();
+        Matrix4f matrix = context.pose().last().pose();
+
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        buffer.begin(VertexFormat.Mode.TRIANGLE_FAN, DefaultVertexFormat.POSITION_COLOR);
+
+        // Центр
+        buffer.vertex(matrix, (float) cx, (float) cy, 0.0f).color(r, g, b, a).endVertex();
+
+        // Окружность
+        for (int i = 0; i <= segments; i++) {
+            double theta = (i / (double) segments) * Math.PI * 2.0;
+            double x = cx + Math.cos(theta) * radius;
+            double y = cy + Math.sin(theta) * radius;
+            buffer.vertex(matrix, (float) x, (float) y, 0.0f).color(r, g, b, a).endVertex();
+        }
+
+        tesselator.end();
+    }
+
+    /**
+     * Рисует «размытый» (soft) круг — простой псевдо‑blur из нескольких слоев.
+     * Не требует дополнительных шейдеров, использует альфа‑смешение.
+     *
+     * @param x центр X
+     * @param y центр Y
+     * @param r радиус базового круга (плотное «ядро»)
+     * @param color цвет ядра в ARGB
+     * @param blurRadius количество пикселей размыва от границы наружу
+     */
+    public static void drawBlurCircle(GuiGraphics context, double x, double y, double r, int color, int blurRadius) {
+        // Ensure we render over GUI without depth fighting
+        boolean depthWasEnabled = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_DEPTH_TEST);
+        RenderSystem.disableDepthTest();
+
+        // Additive blending for glow
+        RenderSystem.enableBlend();
+        RenderSystem.blendFuncSeparate(
+                GlStateManager.SourceFactor.SRC_ALPHA,
+                GlStateManager.DestFactor.ONE,
+                GlStateManager.SourceFactor.ONE,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA
+        );
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+
+        // Outer soft rings using RAW circle draw (no blend state changes inside)
+        int baseA = (color >>> 24) & 0xFF;
+        int rgb = color & 0xFFFFFF;
+        int steps = Math.max(blurRadius, 4);
+        for (int i = steps; i >= 1; i--) {
+            float t = i / (float) steps;           // 0..1
+            float falloff = t * t;                 // smoother falloff
+            int a = (int) (baseA * 0.8f * falloff); // stronger halo
+            int col = (a << 24) | rgb;
+            drawDiscRaw(context, x, y, r + i, col, 0);
+        }
+
+        // Bright core with normal alpha blending
+        RenderSystem.blendFunc(
+                GlStateManager.SourceFactor.SRC_ALPHA,
+                GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA
+        );
+        drawDiscRaw(context, x, y, r, color, 0);
+
+        RenderSystem.disableBlend();
+        if (depthWasEnabled) RenderSystem.enableDepthTest();
     }
 
     // Рисует красивую обводку (Wireframe)

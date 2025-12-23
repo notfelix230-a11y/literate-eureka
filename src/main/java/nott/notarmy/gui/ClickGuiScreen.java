@@ -11,7 +11,6 @@ import java.util.List;
 public class ClickGuiScreen extends Screen {
 
     private final List<Panel> panels = new ArrayList<>();
-    private final ParticleEngine particles = new ParticleEngine(60);
     private boolean initialized = false;
 
     public ClickGuiScreen() {
@@ -41,9 +40,8 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public void render(GuiGraphics context, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(context, mouseX, mouseY, partialTick);
-        particles.render(context, this.width, this.height, mouseX, mouseY);
-
+        // Прозрачный фон: ничего не рисуем поверх мира/экрана.
+        // Рисуем только панели и их содержимое.
         for (Panel panel : panels) {
             panel.render(context, mouseX, mouseY, partialTick);
         }
